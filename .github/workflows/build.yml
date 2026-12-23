@@ -93,8 +93,20 @@ jobs:
             }
           }
 
+          # Blood 0.0.20's IR bootstrap omits the ui package's Windows link libraries.
+          $bootstrapPath = 'win-bundle\bootstrap.ps1'
+          $bootstrap = Get-Content -LiteralPath $bootstrapPath -Raw
+          $linkCommand = '& $cc @linkFlags -o blood0.exe "@$rsp" blood0.res @sysLibs'
+          if ([regex]::Matches($bootstrap, [regex]::Escape($linkCommand)).Count -ne 1) {
+            throw 'Unexpected Windows IR bootstrap link command'
+          }
+          $uiLibs = 'd3d12.lib dxgi.lib dwrite.lib dcomp.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib dxguid.lib user32.lib gdi32.lib'
+          $bootstrap = $bootstrap.Replace($linkCommand, "$linkCommand $uiLibs")
+          Set-Content -LiteralPath $bootstrapPath -Value $bootstrap -NoNewline
+
           # Build standalone Win32/D3D12/DirectWrite executable from LLVM IR + ui/win/*.c (no blood.exe needed)
           & pwsh -NoProfile -File win-bundle\bootstrap.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows IR bootstrap failed (exit $LASTEXITCODE)" }
 
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath win-bundle\blood0.exe -Destination dist\solar_system-windows-x64.exe
