@@ -25,9 +25,10 @@ jobs:
           rm -f install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Test, check, and lint
+      - name: Fetch packages, test, check, and lint
         run: |
           blood --version
+          blood pkg fetch
           blood test
           blood check
           blood lint main.blood sim.blood sim_tests.blood
@@ -81,11 +82,12 @@ jobs:
           rm -f install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Test and check
+      - name: Fetch packages, test, and check
         env:
           BLOOD_CC: clang-19
         run: |
           blood --version
+          blood pkg fetch
           blood test
           blood check
 

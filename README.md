@@ -45,6 +45,9 @@ Platform requirements for native `ui` windows:
 ### Run, Test, and Build
 
 ```sh
+# Fetch locked Blood packages (ui, ui.app) on a fresh clone
+blood pkg fetch
+
 # Run unit tests (orbital mechanics, 3D projection, phase shading, headless UI frame)
 blood test
 
