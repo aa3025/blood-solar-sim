@@ -67,7 +67,7 @@ blood build solar_system.main --release -o solar_system
 
 GitHub Actions ([`.github/workflows/build.yml`](.github/workflows/build.yml)) builds downloadable binaries on every push and manual dispatch:
 - **`solar_system-macos-arm64`** (self-contained macOS 15+ arm64 binary)
-- **`solar_system-linux-x64`** (Linux x86-64 binary + `libwgpu_native.so`)
+- **`solar_system-linux-x64`** (Linux x86-64 binary + `libwgpu_native.so` with `$ORIGIN` rpath, compiled from Blood's `--target linux-x64 --emit ir` bundle)
 - **`solar_system-windows-x64`** (standalone Windows x86-64 `.exe`, compiled from Blood's `--target windows-x64 --emit ir` bundle)
 
 ## Project Structure

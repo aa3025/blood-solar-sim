@@ -6,12 +6,6 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
-    inputs:
-      include_linux:
-        description: "Run Linux x86-64 job (blocked on Blood v0.0.20 upstream external-FFI -fno-gnu-inline-asm bug in pkg/ui)"
-        required: false
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -21,7 +15,7 @@ env:
 
 jobs:
   build-macos-arm64:
-    name: macOS arm64 (+ Windows x86-64 IR bundle)
+    name: macOS arm64 (+ Linux & Windows IR bundles)
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -48,8 +42,9 @@ jobs:
           blood build solar_system.main --release -o dist/solar_system-macos-arm64
           file dist/solar_system-macos-arm64
 
-      - name: Emit Windows x86-64 LLVM IR + native C bundle
+      - name: Emit Linux x86-64 and Windows x86-64 LLVM IR + native C bundles
         run: |
+          BLOOD_CPU=generic blood build solar_system.main --target linux-x64 --release --emit ir -o linux-bundle
           blood build solar_system.main --target windows-x64 --release --emit ir -o win-bundle
 
       - name: Upload macOS arm64 artifact
@@ -58,12 +53,88 @@ jobs:
           name: solar_system-macos-arm64
           path: dist/solar_system-macos-arm64
 
+      - name: Upload Linux x86-64 IR bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: solar_system-linux-ir-bundle
+          path: linux-bundle
+          retention-days: 1
+
       - name: Upload Windows x86-64 IR bundle
         uses: actions/upload-artifact@v7
         with:
           name: solar_system-win-ir-bundle
           path: win-bundle
           retention-days: 1
+
+  build-linux-x64:
+    name: Linux x86-64
+    needs: build-macos-arm64
+    runs-on: ubuntu-24.04
+    env:
+      WGPU_VERSION: "v29.0.1.1"
+    steps:
+      - name: Download Linux x86-64 IR bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: solar_system-linux-ir-bundle
+          path: linux-bundle
+
+      - name: Install Clang 19 and Linux UI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 unzip \
+            libwayland-dev libxkbcommon-dev \
+            libxcb1-dev libxcb-randr0-dev \
+            libharfbuzz-dev libfontconfig1-dev libfreetype-dev \
+            libvulkan-dev
+
+      - name: Install wgpu-native v29 into /usr/local
+        run: |
+          tmp=$(mktemp -d)
+          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip" -o "$tmp/wgpu.zip"
+          unzip -q "$tmp/wgpu.zip" -d "$tmp/wgpu"
+          sudo mkdir -p /usr/local/include /usr/local/lib
+          sudo cp -r "$tmp/wgpu/include/"* /usr/local/include/
+          sudo cp -r "$tmp/wgpu/lib/"* /usr/local/lib/
+          sudo ldconfig
+          rm -rf "$tmp"
+
+      - name: Compile and link Linux x86-64 executable
+        run: |
+          set -euo pipefail
+          # Blood 0.0.20's IR bootstrap omits pkg/ui's Linux link libraries and rpath.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("linux-bundle/bootstrap.sh")
+          text = p.read_text()
+          old = '"$CC" ${LINK_TARGET:+"$LINK_TARGET"} -o blood0 .obj/*.o -lm'
+          if text.count(old) != 1:
+              raise SystemExit("Unexpected Linux IR bootstrap link command")
+          new = (
+              '"$CC" ${LINK_TARGET:+"$LINK_TARGET"} -o blood0 .obj/*.o '
+              '-L/usr/local/lib -Wl,-rpath,\'$ORIGIN\' -Wl,-rpath,/usr/local/lib '
+              '-lwayland-client -lxkbcommon -lxcb -lxcb-randr -lwgpu_native '
+              '-lharfbuzz -lfontconfig -lfreetype -lm -lpthread -ldl'
+          )
+          p.write_text(text.replace(old, new, 1))
+          PY
+
+          CC=clang-19 sh linux-bundle/bootstrap.sh
+          mkdir -p dist
+          cp linux-bundle/blood0 dist/solar_system-linux-x64
+          cp /usr/local/lib/libwgpu_native.so dist/
+          file dist/solar_system-linux-x64
+          ldd dist/solar_system-linux-x64
+
+      - name: Upload Linux x86-64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: solar_system-linux-x64
+          path: |
+            dist/solar_system-linux-x64
+            dist/libwgpu_native.so
 
   build-windows-x64:
     name: Windows x86-64
@@ -117,72 +188,3 @@ jobs:
         with:
           name: solar_system-windows-x64
           path: dist/solar_system-windows-x64.exe
-
-  # Note: Blocked in Blood v0.0.20 because blood compiles external `.Blood` package C sources with
-  # `-fno-gnu-inline-asm`, which rejects `pkg/ui/linux/ui_linux.h:75`'s `UI_LINUX_DEP_LIB` `__asm__`
-  # macro whenever Linux Wayland/XCB/wgpu headers are installed. Keep opt-in via workflow_dispatch
-  # so it can be re-tested once Blood fixes this upstream.
-  build-linux-x64:
-    name: Linux x86-64
-    if: github.event_name == 'workflow_dispatch' && inputs.include_linux
-    runs-on: ubuntu-24.04
-    env:
-      WGPU_VERSION: "v29.0.1.1"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Clang 19 and Linux UI dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang-19 lld-19 unzip \
-            libwayland-dev libxkbcommon-dev \
-            libxcb1-dev libxcb-randr0-dev \
-            libharfbuzz-dev libfontconfig1-dev libfreetype-dev \
-            libdbus-1-dev libvulkan-dev
-
-      - name: Install wgpu-native v29 into /usr/local
-        run: |
-          tmp=$(mktemp -d)
-          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip" -o "$tmp/wgpu.zip"
-          unzip -q "$tmp/wgpu.zip" -d "$tmp/wgpu"
-          sudo mkdir -p /usr/local/include /usr/local/lib
-          sudo cp -r "$tmp/wgpu/include/"* /usr/local/include/
-          sudo cp -r "$tmp/wgpu/lib/"* /usr/local/lib/
-          sudo ldconfig
-          rm -rf "$tmp"
-
-      - name: Install Blood
-        run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/refs/tags/v${BLOOD_VERSION}/tools/install/install.sh
-          sh install.sh --version "$BLOOD_VERSION"
-          rm -f install.sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-
-      - name: Fetch packages, test, and check
-        env:
-          BLOOD_CC: clang-19
-        run: |
-          blood --version
-          blood pkg fetch
-          blood test
-          blood check
-
-      - name: Build Linux x86-64 binary
-        env:
-          BLOOD_CC: clang-19
-          BLOOD_CPU: generic
-        run: |
-          mkdir -p dist
-          blood build solar_system.main --release -o dist/solar_system-linux-x64
-          cp /usr/local/lib/libwgpu_native.so dist/
-          file dist/solar_system-linux-x64
-
-      - name: Upload Linux x86-64 artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: solar_system-linux-x64
-          path: |
-            dist/solar_system-linux-x64
-            dist/libwgpu_native.so
