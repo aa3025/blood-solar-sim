@@ -16,6 +16,9 @@ on:
 permissions:
   contents: read
 
+env:
+  BLOOD_VERSION: "0.0.20"
+
 jobs:
   build-macos-arm64:
     name: macOS arm64 (+ Windows x86-64 IR bundle)
@@ -26,8 +29,8 @@ jobs:
 
       - name: Install Blood
         run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
+          curl -fsSLO https://github.com/anomalyco/blood/raw/refs/tags/v${BLOOD_VERSION}/tools/install/install.sh
+          sh install.sh --version "$BLOOD_VERSION"
           rm -f install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
@@ -140,8 +143,8 @@ jobs:
 
       - name: Install Blood
         run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
+          curl -fsSLO https://github.com/anomalyco/blood/raw/refs/tags/v${BLOOD_VERSION}/tools/install/install.sh
+          sh install.sh --version "$BLOOD_VERSION"
           rm -f install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 

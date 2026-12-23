@@ -29,11 +29,11 @@ An interactive 3D Solar System simulation written in [Blood](https://github.com/
 
 ### Prerequisites
 
-Install the [Blood](https://github.com/anomalyco/blood) toolchain:
+Install the [Blood](https://github.com/anomalyco/blood) 0.0.20 toolchain matching `package.lock`:
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh &&
-  sh install.sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/refs/tags/v0.0.20/tools/install/install.sh &&
+  sh install.sh --version 0.0.20
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
