@@ -1,0 +1,160 @@
+name: Build Solar System 3D
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos-arm64:
+    name: macOS arm64
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          rm -f install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Test, check, and lint
+        run: |
+          blood --version
+          blood test
+          blood check
+          blood lint main.blood sim.blood sim_tests.blood
+
+      - name: Build macOS arm64 binary
+        run: |
+          mkdir -p dist
+          blood build solar_system.main --release -o dist/solar_system-macos-arm64
+          file dist/solar_system-macos-arm64
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: solar_system-macos-arm64
+          path: dist/solar_system-macos-arm64
+
+  build-linux-x64:
+    name: Linux x86-64 (+ Windows x86-64 IR bundle)
+    runs-on: ubuntu-24.04
+    env:
+      WGPU_VERSION: "v29.0.1.1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Clang 19 and Linux UI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 lld-19 unzip \
+            libwayland-dev libxkbcommon-dev \
+            libxcb1-dev libxcb-randr0-dev \
+            libharfbuzz-dev libfontconfig1-dev libfreetype-dev \
+            libdbus-1-dev libvulkan-dev
+
+      - name: Install wgpu-native v29 into /usr/local
+        run: |
+          tmp=$(mktemp -d)
+          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-x86_64-release.zip" -o "$tmp/wgpu.zip"
+          unzip -q "$tmp/wgpu.zip" -d "$tmp/wgpu"
+          sudo mkdir -p /usr/local/include /usr/local/lib
+          sudo cp -r "$tmp/wgpu/include/"* /usr/local/include/
+          sudo cp -r "$tmp/wgpu/lib/"* /usr/local/lib/
+          sudo ldconfig
+          rm -rf "$tmp"
+
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          rm -f install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Test and check
+        env:
+          BLOOD_CC: clang-19
+        run: |
+          blood --version
+          blood test
+          blood check
+
+      - name: Build Linux x86-64 binary
+        env:
+          BLOOD_CC: clang-19
+          BLOOD_CPU: generic
+        run: |
+          mkdir -p dist
+          blood build solar_system.main --release -o dist/solar_system-linux-x64
+          cp /usr/local/lib/libwgpu_native.so dist/
+          file dist/solar_system-linux-x64
+
+      - name: Emit Windows x86-64 LLVM IR + native C bundle
+        run: |
+          blood build solar_system.main --target windows-x64 --release --emit ir -o win-bundle
+
+      - name: Upload Linux x86-64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: solar_system-linux-x64
+          path: |
+            dist/solar_system-linux-x64
+            dist/libwgpu_native.so
+
+      - name: Upload Windows x86-64 IR bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: solar_system-win-ir-bundle
+          path: win-bundle
+          retention-days: 1
+
+  build-windows-x64:
+    name: Windows x86-64
+    needs: build-linux-x64
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Download Windows x86-64 IR bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: solar_system-win-ir-bundle
+          path: win-bundle
+
+      - name: Compile and link Windows x86-64 executable
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Load MSVC x64 Developer environment (Windows SDK + CRT libs)
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ x64 build tools not found" }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
+            }
+          }
+
+          # Build standalone Win32/D3D12/DirectWrite executable from LLVM IR + ui/win/*.c (no blood.exe needed)
+          & pwsh -NoProfile -File win-bundle\bootstrap.ps1
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath win-bundle\blood0.exe -Destination dist\solar_system-windows-x64.exe
+          Get-Item dist\solar_system-windows-x64.exe
+
+      - name: Upload Windows x86-64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: solar_system-windows-x64
+          path: dist/solar_system-windows-x64.exe

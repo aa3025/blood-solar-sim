@@ -1,0 +1,132 @@
+namespace solar_system
+
+test "kepler solver satisfies Kepler equation across eccentricities" {
+    let eccs: Vec<f64> = [0.0, 0.0167, 0.2056, 0.55, 0.85]
+    let angles: Vec<f64> = [0.0, 0.4, 1.2, 2.7, 4.9, 6.1]
+    for ecc in eccs {
+        for m in angles {
+            let e = solve_kepler(m, ecc)
+            let residual = std.f64.abs((e - ecc * std.f64.sin(e)) - m)
+            assert residual < 1.0e-9
+        }
+    }
+}
+
+test "planet orbits stay within perihelion and aphelion with 3D inclination" {
+    let bodies = default_bodies()
+    assert bodies.len() == 9
+
+    // Sun sits at origin.
+    let sun = body_state_at(bodies[0], 123.4)
+    assert sun.pos.len() == 0.0
+
+    // Mercury has ecc 0.2056 and inc 7.0 deg -> visibly elliptical and 3D.
+    let merc = bodies[1]
+    let min_au = merc.a_au * (1.0 - merc.ecc) - 1.0e-6
+    let max_au = merc.a_au * (1.0 + merc.ecc) + 1.0e-6
+    let max_y = 0.0
+    for i in 0..32u64 {
+        let st = body_state_at(merc, i.to_f64() * 3.0)
+        assert st.dist_au >= min_au && st.dist_au <= max_au
+        assert st.speed_kms > 35.0 && st.speed_kms < 65.0
+        let ay = std.f64.abs(st.pos.y)
+        if ay > max_y { max_y = ay }
+    }
+    assert max_y > 0.4
+}
+
+test "3D camera perspective projection and depth ordering" {
+    let cam = Camera {
+        target: vec3(0.0, 0.0, 0.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        distance: 20.0,
+        fov_deg: 50.0,
+    }
+    let basis = cam.basis(800.0, 600.0)
+
+    // Origin projects to viewport center.
+    let .Some(center) = basis.project(vec3(0.0, 0.0, 0.0)) else { assert false; return }
+    assert std.f32.abs(center.x - 400.0) < 0.01
+    assert std.f32.abs(center.y - 300.0) < 0.01
+
+    // Closer point has larger scale than farther point.
+    let .Some(near_p) = basis.project(vec3(0.0, 0.0, 10.0)) else { assert false; return }
+    let .Some(far_p) = basis.project(vec3(0.0, 0.0, -10.0)) else { assert false; return }
+    assert near_p.depth < far_p.depth
+    assert near_p.scale > far_p.scale
+
+    // Point behind camera returns .None.
+    assert basis.project(vec3(0.0, 0.0, 25.0)).is_none()
+}
+
+test "simulation state stepping, focus tracking, and formatting" {
+    let s = SimState.new()
+    assert s.stars.len() == 220
+    assert s.asteroids.len() == 160
+    assert s.moons.len() == 6
+
+    s.set_focus(3)
+    assert s.focus == 3
+    let before = s.cam.target
+    s.step(1.0)
+    assert s.day > 0.0
+    assert s.cam.target.sub(before).len() > 0.0
+
+    assert fmt_fixed(1.524, 2) == "1.52"
+    assert fmt_fixed(0.05, 2) == "0.05"
+    assert fmt_fixed(365.256, 1) == "365.3"
+}
+
+test "headless UI draw and interactive update transitions" {
+    let s = SimState.new()
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Tick advances simulation day.
+    update(mut s, .Tick, mut cmds)
+    assert s.day > 0.0
+
+    // Drag orbits camera yaw and pitch.
+    let yaw0 = s.cam.yaw
+    let pitch0 = s.cam.pitch
+    update(mut s, .DragStart { x: 200.0, y: 200.0 }, mut cmds)
+    assert s.dragging
+    update(mut s, .DragMove { x: 260.0, y: 240.0 }, mut cmds)
+    assert s.cam.yaw != yaw0 && s.cam.pitch != pitch0
+    update(mut s, .DragEnd, mut cmds)
+    assert !s.dragging
+
+    // Wheel zooms camera and focus switches to Saturn (6).
+    let d0 = s.cam.distance
+    update(mut s, .ZoomWheel { dy: 40.0 }, mut cmds)
+    assert s.cam.distance < d0
+    update(mut s, .SetFocus { idx: 6 }, mut cmds)
+    assert s.focus == 6
+
+    // Render a full frame headlessly through ui.Scene.
+    let scene = ui.Scene.open<Msg>(1024, 1280.0, 820.0)
+    defer scene.close()
+    let shell_be = ui.FakeShell {}
+    let _ = scene.step_outline_with(s, mut shell_be, ui.OutlineText {}) { st, mut v =>
+        draw(ui.app.MAIN, st, mut v)
+    }
+    assert scene.node_count() > 20
+}
+
+test "3D sphere shading depends on camera and Sun phase angle" {
+    let day = rgb(82, 166, 248)
+    let night = rgb(22, 46, 86)
+    let rim = rgb(138, 208, 255)
+    let light_dir = vec3(-1.0, 0.0, 0.0)
+
+    // Viewing from the Sun side: front normal faces the Sun -> bright day side.
+    let view_day = vec3(-1.0, 0.0, 0.0)
+    let lit = shade_sphere_vertex(view_day, light_dir, view_day, 1.0, day, night, rim, 0.35)
+
+    // Viewing from behind the planet (away from Sun): front normal points away from Sun -> dark night.
+    let view_night = vec3(1.0, 0.0, 0.0)
+    let dark = shade_sphere_vertex(view_night, light_dir, view_night, 1.0, day, night, rim, 0.35)
+
+    assert lit.b > dark.b * 3.0
+    assert lit.r > dark.r * 3.0
+}

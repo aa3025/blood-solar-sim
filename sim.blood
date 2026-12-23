@@ -1,0 +1,744 @@
+namespace solar_system
+
+@derive(Copy, Eq)
+pub struct Vec3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub fn vec3(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn Vec3.scale(a: Vec3, s: f64) -> Vec3 {
+    Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+pub fn Vec3.len(a: Vec3) -> f64 {
+    std.f64.sqrt(a.dot(a))
+}
+
+pub fn Vec3.norm(a: Vec3) -> Vec3 {
+    let l = a.len()
+    if l <= 1.0e-12 {
+        return Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    }
+    a.scale(1.0 / l)
+}
+
+@derive(Copy)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+    Rgb { r, g, b }
+}
+
+/// Orbital and visual specification for the Sun or one planet.
+pub struct BodySpec {
+    pub name: str
+    pub kind: str
+    /// Real semi-major axis in AU (0 for Sun).
+    pub a_au: f64
+    /// Display semi-major axis in scene units (compressed for simultaneous view).
+    pub a_vis: f64
+    /// Orbital eccentricity (0..1).
+    pub ecc: f64
+    /// Orbital inclination to ecliptic in degrees.
+    pub inc_deg: f64
+    /// Longitude of ascending node in degrees.
+    pub node_deg: f64
+    /// Argument of periapsis in degrees.
+    pub peri_deg: f64
+    /// Initial mean anomaly in degrees at day 0.
+    pub phase_deg: f64
+    /// Sidereal orbital period in Earth days (0 for Sun).
+    pub period_days: f64
+    /// Visual radius in scene units.
+    pub radius_vis: f64
+    /// Day-side base color.
+    pub color: Rgb
+    /// Night-side color.
+    pub night: Rgb
+    /// Subtle atmosphere / highlight tint.
+    pub rim: Rgb
+    pub has_rings: bool
+}
+
+/// Major moon orbiting a parent planet.
+pub struct MoonSpec {
+    pub name: str
+    pub parent: u64
+    pub a_vis: f64
+    pub inc_deg: f64
+    pub phase_deg: f64
+    pub period_days: f64
+    pub radius_vis: f64
+    pub color: Rgb
+}
+
+/// Distant 3D star on the celestial sphere.
+@derive(Copy)
+pub struct Star {
+    pub dir: Vec3
+    pub size: f32
+    pub brightness: f32
+    pub color: Rgb
+}
+
+/// Asteroid in the main belt between Mars and Jupiter.
+@derive(Copy)
+pub struct Asteroid {
+    pub a_vis: f64
+    pub ecc: f64
+    pub inc_rad: f64
+    pub node_rad: f64
+    pub phase_rad: f64
+    pub speed_rad_per_day: f64
+    pub shade: u8
+}
+
+/// Live orbital snapshot for telemetry & rendering.
+@derive(Copy)
+pub struct BodyState {
+    pub pos: Vec3
+    pub dist_au: f64
+    pub speed_kms: f64
+}
+
+/// 3D spherical orbit camera.
+@derive(Copy)
+pub struct Camera {
+    pub target: Vec3
+    pub yaw: f64
+    pub pitch: f64
+    pub distance: f64
+    pub fov_deg: f64
+}
+
+pub fn Camera.default() -> Camera {
+    Camera {
+        target: vec3(0.0, 0.0, 0.0),
+        yaw: 0.58,
+        pitch: 0.44,
+        distance: 54.0,
+        fov_deg: 46.0,
+    }
+}
+
+pub fn Camera.eye(cam: Camera) -> Vec3 {
+    let cp = std.f64.cos(cam.pitch)
+    let sp = std.f64.sin(cam.pitch)
+    let cy = std.f64.cos(cam.yaw)
+    let sy = std.f64.sin(cam.yaw)
+    let offset = vec3(cam.distance * cp * sy, cam.distance * sp, cam.distance * cp * cy)
+    cam.target.add(offset)
+}
+
+pub struct CameraBasis {
+    pub eye: Vec3
+    pub right: Vec3
+    pub up: Vec3
+    pub forward: Vec3
+    pub focal: f64
+    pub cx: f64
+    pub cy: f64
+}
+
+pub fn Camera.basis(cam: Camera, vw: f32, vh: f32) -> CameraBasis {
+    let eye = cam.eye()
+    let forward = cam.target.sub(eye).norm()
+    let world_up = vec3(0.0, 1.0, 0.0)
+    let right = forward.cross(world_up).norm()
+    let up = right.cross(forward).norm()
+    let half_fov = cam.fov_deg * std.f64.PI / 360.0
+    let min_dim = std.f64.min(vw.to_f64(), vh.to_f64())
+    let focal = (min_dim * 0.5) / std.f64.tan(half_fov)
+    CameraBasis {
+        eye,
+        right,
+        up,
+        forward,
+        focal,
+        cx: vw.to_f64() * 0.5,
+        cy: vh.to_f64() * 0.5,
+    }
+}
+
+@derive(Copy)
+pub struct Projected {
+    pub x: f32
+    pub y: f32
+    pub depth: f64
+    pub scale: f64
+}
+
+pub fn CameraBasis.project(b: CameraBasis, p: Vec3) -> Option<Projected> {
+    let rel = p.sub(b.eye)
+    let z = rel.dot(b.forward)
+    if z <= 0.25 {
+        return .None
+    }
+    let x = rel.dot(b.right)
+    let y = rel.dot(b.up)
+    let scale = b.focal / z
+    let sx = b.cx + x * scale
+    let sy = b.cy - y * scale
+    .Some(Projected {
+        x: sx.to_f32(),
+        y: sy.to_f32(),
+        depth: z,
+        scale,
+    })
+}
+
+/// Project a unit direction at infinity (for the 3D celestial starfield).
+pub fn CameraBasis.project_dir(b: CameraBasis, dir: Vec3) -> Option<(f32, f32)> {
+    let z = dir.dot(b.forward)
+    if z <= 0.12 {
+        return .None
+    }
+    let x = dir.dot(b.right)
+    let y = dir.dot(b.up)
+    let sx = b.cx + (x / z) * b.focal
+    let sy = b.cy - (y / z) * b.focal
+    .Some((sx.to_f32(), sy.to_f32()))
+}
+
+pub fn deg_to_rad(deg: f64) -> f64 {
+    deg * std.f64.PI / 180.0
+}
+
+/// Solves Kepler's equation `E - e * sin(E) = M` for eccentric anomaly `E` via Newton-Raphson.
+pub fn solve_kepler(mean_anomaly: f64, ecc: f64) -> f64 {
+    let m = std.f64.rem_euclid(mean_anomaly, std.f64.TAU)
+    let e_anom = if ecc > 0.8 { std.f64.PI } else { m }
+    for _ in 0..8u64 {
+        let f = e_anom - ecc * std.f64.sin(e_anom) - m
+        let fp = 1.0 - ecc * std.f64.cos(e_anom)
+        if std.f64.abs(fp) < 1.0e-12 {
+            break
+        }
+        let step = f / fp
+        e_anom -= step
+        if std.f64.abs(step) < 1.0e-11 {
+            break
+        }
+    }
+    e_anom
+}
+
+/// Transforms orbital-plane coordinates `(ox, oz)` by `(peri, inc, node)` into 3D ecliptic space (`y` up).
+pub fn orbit_to_ecliptic(ox: f64, oz: f64, peri_rad: f64, inc_rad: f64, node_rad: f64) -> Vec3 {
+    let cp = std.f64.cos(peri_rad)
+    let sp = std.f64.sin(peri_rad)
+    let x1 = ox * cp - oz * sp
+    let z1 = ox * sp + oz * cp
+
+    let ci = std.f64.cos(inc_rad)
+    let si = std.f64.sin(inc_rad)
+    let y2 = z1 * si
+    let z2 = z1 * ci
+
+    let cn = std.f64.cos(node_rad)
+    let sn = std.f64.sin(node_rad)
+    let x3 = x1 * cn - z2 * sn
+    let z3 = x1 * sn + z2 * cn
+
+    vec3(x3, y2, z3)
+}
+
+/// Computes a body's 3D visual position, real heliocentric distance (AU), and orbital speed (km/s).
+pub fn body_state_at(spec: BodySpec, day: f64) -> BodyState {
+    if spec.period_days <= 0.0 || spec.a_vis <= 0.0 {
+        return BodyState {
+            pos: vec3(0.0, 0.0, 0.0),
+            dist_au: 0.0,
+            speed_kms: 0.0,
+        }
+    }
+    let mean_anom = deg_to_rad(spec.phase_deg) + std.f64.TAU * (day / spec.period_days)
+    let e_anom = solve_kepler(mean_anom, spec.ecc)
+    let cos_e = std.f64.cos(e_anom)
+    let sin_e = std.f64.sin(e_anom)
+    let b_factor = std.f64.sqrt(1.0 - spec.ecc * spec.ecc)
+
+    let ox = spec.a_vis * (cos_e - spec.ecc)
+    let oz = spec.a_vis * b_factor * sin_e
+    let pos = orbit_to_ecliptic(
+        ox,
+        oz,
+        deg_to_rad(spec.peri_deg),
+        deg_to_rad(spec.inc_deg),
+        deg_to_rad(spec.node_deg),
+    )
+
+    // Real heliocentric distance in AU and vis-viva orbital speed in km/s.
+    // Earth mean orbital speed is 29.7847 km/s at 1 AU => sqrt(mu_sun) = 29.7847 km/s * sqrt(AU).
+    let r_au = spec.a_au * (1.0 - spec.ecc * cos_e)
+    let speed_kms = if r_au > 0.0 && spec.a_au > 0.0 {
+        29.7847 * std.f64.sqrt(2.0 / r_au - 1.0 / spec.a_au)
+    } else {
+        0.0
+    }
+
+    BodyState { pos, dist_au: r_au, speed_kms }
+}
+
+/// Computes a point along a body's 3D orbital ellipse at eccentric anomaly `e_anom`.
+pub fn orbit_point(spec: BodySpec, e_anom: f64) -> Vec3 {
+    let cos_e = std.f64.cos(e_anom)
+    let sin_e = std.f64.sin(e_anom)
+    let b_factor = std.f64.sqrt(1.0 - spec.ecc * spec.ecc)
+    let ox = spec.a_vis * (cos_e - spec.ecc)
+    let oz = spec.a_vis * b_factor * sin_e
+    orbit_to_ecliptic(
+        ox,
+        oz,
+        deg_to_rad(spec.peri_deg),
+        deg_to_rad(spec.inc_deg),
+        deg_to_rad(spec.node_deg),
+    )
+}
+
+/// Computes a moon's 3D world position around its parent planet.
+pub fn moon_pos_at(moon: MoonSpec, parent_pos: Vec3, day: f64) -> Vec3 {
+    let angle = deg_to_rad(moon.phase_deg) + std.f64.TAU * (day / moon.period_days)
+    let ox = moon.a_vis * std.f64.cos(angle)
+    let oz = moon.a_vis * std.f64.sin(angle)
+    let inc = deg_to_rad(moon.inc_deg)
+    let local = vec3(ox, oz * std.f64.sin(inc), oz * std.f64.cos(inc))
+    parent_pos.add(local)
+}
+
+/// Computes a belt asteroid's 3D position at `day`.
+pub fn asteroid_pos_at(a: Asteroid, day: f64) -> Vec3 {
+    let theta = a.phase_rad + a.speed_rad_per_day * day
+    let r = a.a_vis * (1.0 - a.ecc * std.f64.cos(theta))
+    let ox = r * std.f64.cos(theta)
+    let oz = r * std.f64.sin(theta)
+    orbit_to_ecliptic(ox, oz, 0.0, a.inc_rad, a.node_rad)
+}
+
+pub fn default_bodies() -> Vec<BodySpec> {
+    [
+        BodySpec {
+            name: "Sun",
+            kind: "G2V Main-Sequence Star",
+            a_au: 0.0,
+            a_vis: 0.0,
+            ecc: 0.0,
+            inc_deg: 0.0,
+            node_deg: 0.0,
+            peri_deg: 0.0,
+            phase_deg: 0.0,
+            period_days: 0.0,
+            radius_vis: 2.35,
+            color: rgb(255, 222, 118),
+            night: rgb(255, 168, 52),
+            rim: rgb(255, 138, 38),
+            has_rings: false,
+        },
+        BodySpec {
+            name: "Mercury",
+            kind: "Terrestrial Planet",
+            a_au: 0.387,
+            a_vis: 5.4,
+            ecc: 0.2056,
+            inc_deg: 7.00,
+            node_deg: 48.3,
+            peri_deg: 29.1,
+            phase_deg: 35.0,
+            period_days: 87.97,
+            radius_vis: 0.38,
+            color: rgb(188, 178, 166),
+            night: rgb(62, 58, 54),
+            rim: rgb(216, 206, 194),
+            has_rings: false,
+        },
+        BodySpec {
+            name: "Venus",
+            kind: "Terrestrial Planet",
+            a_au: 0.723,
+            a_vis: 8.1,
+            ecc: 0.0068,
+            inc_deg: 3.39,
+            node_deg: 76.7,
+            peri_deg: 54.9,
+            phase_deg: 145.0,
+            period_days: 224.70,
+            radius_vis: 0.62,
+            color: rgb(238, 198, 132),
+            night: rgb(88, 66, 38),
+            rim: rgb(255, 224, 168),
+            has_rings: false,
+        },
+        BodySpec {
+            name: "Earth",
+            kind: "Terrestrial Planet",
+            a_au: 1.000,
+            a_vis: 11.2,
+            ecc: 0.0167,
+            inc_deg: 0.00,
+            node_deg: 0.0,
+            peri_deg: 102.9,
+            phase_deg: 260.0,
+            period_days: 365.256,
+            radius_vis: 0.68,
+            color: rgb(82, 166, 248),
+            night: rgb(22, 46, 86),
+            rim: rgb(138, 208, 255),
+            has_rings: false,
+        },
+        BodySpec {
+            name: "Mars",
+            kind: "Terrestrial Planet",
+            a_au: 1.524,
+            a_vis: 14.8,
+            ecc: 0.0934,
+            inc_deg: 1.85,
+            node_deg: 49.6,
+            peri_deg: 286.5,
+            phase_deg: 18.0,
+            period_days: 686.98,
+            radius_vis: 0.50,
+            color: rgb(224, 108, 68),
+            night: rgb(82, 34, 22),
+            rim: rgb(246, 148, 108),
+            has_rings: false,
+        },
+        BodySpec {
+            name: "Jupiter",
+            kind: "Gas Giant",
+            a_au: 5.204,
+            a_vis: 21.6,
+            ecc: 0.0489,
+            inc_deg: 1.30,
+            node_deg: 100.5,
+            peri_deg: 273.9,
+            phase_deg: 112.0,
+            period_days: 4332.59,
+            radius_vis: 1.55,
+            color: rgb(226, 182, 134),
+            night: rgb(84, 62, 44),
+            rim: rgb(244, 212, 170),
+            has_rings: false,
+        },
+        BodySpec {
+            name: "Saturn",
+            kind: "Ringed Gas Giant",
+            a_au: 9.582,
+            a_vis: 28.8,
+            ecc: 0.0565,
+            inc_deg: 2.49,
+            node_deg: 113.7,
+            peri_deg: 339.4,
+            phase_deg: 215.0,
+            period_days: 10759.22,
+            radius_vis: 1.32,
+            color: rgb(232, 206, 152),
+            night: rgb(88, 76, 52),
+            rim: rgb(248, 228, 182),
+            has_rings: true,
+        },
+        BodySpec {
+            name: "Uranus",
+            kind: "Ice Giant",
+            a_au: 19.201,
+            a_vis: 35.8,
+            ecc: 0.0457,
+            inc_deg: 0.77,
+            node_deg: 74.0,
+            peri_deg: 96.9,
+            phase_deg: 318.0,
+            period_days: 30688.5,
+            radius_vis: 0.96,
+            color: rgb(138, 220, 232),
+            night: rgb(42, 78, 88),
+            rim: rgb(184, 242, 248),
+            has_rings: false,
+        },
+        BodySpec {
+            name: "Neptune",
+            kind: "Ice Giant",
+            a_au: 30.047,
+            a_vis: 42.2,
+            ecc: 0.0113,
+            inc_deg: 1.77,
+            node_deg: 131.8,
+            peri_deg: 276.3,
+            phase_deg: 68.0,
+            period_days: 60182.0,
+            radius_vis: 0.92,
+            color: rgb(78, 124, 244),
+            night: rgb(24, 38, 92),
+            rim: rgb(132, 168, 255),
+            has_rings: false,
+        },
+    ]
+}
+
+pub fn default_moons() -> Vec<MoonSpec> {
+    [
+        MoonSpec {
+            name: "Moon",
+            parent: 3,
+            a_vis: 1.45,
+            inc_deg: 5.14,
+            phase_deg: 40.0,
+            period_days: 27.32,
+            radius_vis: 0.19,
+            color: rgb(206, 208, 214),
+        },
+        MoonSpec {
+            name: "Io",
+            parent: 5,
+            a_vis: 2.30,
+            inc_deg: 0.4,
+            phase_deg: 15.0,
+            period_days: 1.77,
+            radius_vis: 0.17,
+            color: rgb(242, 218, 118),
+        },
+        MoonSpec {
+            name: "Europa",
+            parent: 5,
+            a_vis: 2.85,
+            inc_deg: 0.5,
+            phase_deg: 120.0,
+            period_days: 3.55,
+            radius_vis: 0.16,
+            color: rgb(216, 224, 236),
+        },
+        MoonSpec {
+            name: "Ganymede",
+            parent: 5,
+            a_vis: 3.55,
+            inc_deg: 0.2,
+            phase_deg: 235.0,
+            period_days: 7.15,
+            radius_vis: 0.21,
+            color: rgb(186, 174, 158),
+        },
+        MoonSpec {
+            name: "Callisto",
+            parent: 5,
+            a_vis: 4.30,
+            inc_deg: 0.3,
+            phase_deg: 310.0,
+            period_days: 16.69,
+            radius_vis: 0.19,
+            color: rgb(146, 138, 128),
+        },
+        MoonSpec {
+            name: "Titan",
+            parent: 6,
+            a_vis: 3.65,
+            inc_deg: 26.7,
+            phase_deg: 80.0,
+            period_days: 15.95,
+            radius_vis: 0.22,
+            color: rgb(236, 192, 116),
+        },
+    ]
+}
+
+@overflow(wrap)
+priv fn lcg_next(state: u64) -> u64 {
+    state * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+priv fn lcg_unit(mut seed: u64) -> f64 {
+    seed = lcg_next(seed)
+    let bits = (seed >> 11) & 0x1fffff_ffffffffu64
+    bits.to_f64() / 9007199254740992.0
+}
+
+pub fn generate_stars(count: u64) -> Vec<Star> {
+    let out = Vec.with_capacity<Star>(count)
+    let seed = 0x501A_57A5_1234_5678u64
+    for _ in 0..count {
+        let u = lcg_unit(mut seed) * 2.0 - 1.0
+        let phi = lcg_unit(mut seed) * std.f64.TAU
+        let r_xy = std.f64.sqrt(std.f64.max(0.0, 1.0 - u * u))
+        let dir = vec3(r_xy * std.f64.cos(phi), u, r_xy * std.f64.sin(phi))
+        let tint_roll = lcg_unit(mut seed)
+        let color = if tint_roll < 0.22 {
+            rgb(184, 214, 255)
+        } else if tint_roll < 0.38 {
+            rgb(255, 228, 192)
+        } else {
+            rgb(232, 238, 252)
+        }
+        let mag = lcg_unit(mut seed)
+        let size = (1.0 + mag * 1.9).to_f32()
+        let brightness = (0.30 + mag * 0.65).to_f32()
+        out.push(Star { dir, size, brightness, color })
+    }
+    move out
+}
+
+pub fn generate_asteroids(count: u64) -> Vec<Asteroid> {
+    let out = Vec.with_capacity<Asteroid>(count)
+    let seed = 0xA57E_901D_BE17_CAFEu64
+    for _ in 0..count {
+        let a_vis = 16.9 + lcg_unit(mut seed) * 2.35
+        let ecc = lcg_unit(mut seed) * 0.12
+        let inc_deg = (lcg_unit(mut seed) - 0.5) * 14.0
+        let node_rad = lcg_unit(mut seed) * std.f64.TAU
+        let phase_rad = lcg_unit(mut seed) * std.f64.TAU
+        let period_days = 1400.0 + (a_vis - 16.9) * 380.0
+        let speed_rad_per_day = std.f64.TAU / period_days
+        let shade = (120.0 + lcg_unit(mut seed) * 75.0).to_u64().to_u8()
+        out.push(Asteroid {
+            a_vis,
+            ecc,
+            inc_rad: deg_to_rad(inc_deg),
+            node_rad,
+            phase_rad,
+            speed_rad_per_day,
+            shade,
+        })
+    }
+    move out
+}
+
+pub struct SimState {
+    pub bodies: Vec<BodySpec>
+    pub moons: Vec<MoonSpec>
+    pub stars: Vec<Star>
+    pub asteroids: Vec<Asteroid>
+    pub day: f64
+    pub days_per_sec: f64
+    pub paused: bool
+    pub focus: u64
+    pub show_orbits: bool
+    pub show_labels: bool
+    pub show_moons: bool
+    pub show_belt: bool
+    pub cam: Camera
+    pub dragging: bool
+    pub last_x: f32
+    pub last_y: f32
+}
+
+pub fn SimState.new() -> SimState {
+    SimState {
+        bodies: default_bodies(),
+        moons: default_moons(),
+        stars: generate_stars(220),
+        asteroids: generate_asteroids(160),
+        day: 0.0,
+        days_per_sec: 24.0,
+        paused: false,
+        focus: 0,
+        show_orbits: true,
+        show_labels: true,
+        show_moons: true,
+        show_belt: true,
+        cam: Camera.default(),
+        dragging: false,
+        last_x: 0.0,
+        last_y: 0.0,
+    }
+}
+
+pub fn SimState.step(mut s: SimState, dt_sec: f64) {
+    if !s.paused {
+        s.day += dt_sec * s.days_per_sec
+    }
+    if s.focus < s.bodies.len() {
+        let st = body_state_at(s.bodies[s.focus], s.day)
+        s.cam.target = st.pos
+    }
+}
+
+pub fn SimState.orbit_by(mut s: SimState, dx: f32, dy: f32) {
+    s.cam.yaw -= dx.to_f64() * 0.0075
+    s.cam.pitch = std.f64.clamp(s.cam.pitch + dy.to_f64() * 0.0075, -1.48, 1.48)
+}
+
+pub fn SimState.zoom_by(mut s: SimState, factor: f64) {
+    s.cam.distance = std.f64.clamp(s.cam.distance * factor, 4.5, 145.0)
+}
+
+pub fn SimState.set_focus(mut s: SimState, idx: u64) {
+    if idx < s.bodies.len() {
+        s.focus = idx
+        let st = body_state_at(s.bodies[idx], s.day)
+        s.cam.target = st.pos
+        if idx == 0 {
+            s.cam.distance = std.f64.max(s.cam.distance, 34.0)
+        } else {
+            let want = s.bodies[idx].radius_vis * 12.0 + 4.5
+            s.cam.distance = std.f64.clamp(want, 6.5, 36.0)
+        }
+    }
+}
+
+pub fn SimState.reset_camera(mut s: SimState) {
+    s.focus = 0
+    s.cam = Camera.default()
+}
+
+/// Formats a non-negative `f64` with fixed `decimals` (0..3) without scientific notation.
+pub fn fmt_fixed(val: f64, decimals: u64) -> str {
+    let neg = val < 0.0
+    let a = std.f64.abs(val)
+    let mult = if decimals == 0 {
+        1.0
+    } else if decimals == 1 {
+        10.0
+    } else if decimals == 2 {
+        100.0
+    } else {
+        1000.0
+    }
+    let scaled = std.f64.round(a * mult).to_u64()
+    let m_u64 = mult.to_u64()
+    let whole = scaled / m_u64
+    let frac = scaled % m_u64
+    let out = ""
+    if neg && scaled > 0 {
+        out.push("-")
+    }
+    std.text.push_u64(mut out, whole)
+    if decimals > 0 {
+        out.push(".")
+        if decimals == 2 && frac < 10 {
+            out.push("0")
+        } else if decimals == 3 {
+            if frac < 10 {
+                out.push("00")
+            } else if frac < 100 {
+                out.push("0")
+            }
+        }
+        std.text.push_u64(mut out, frac)
+    }
+    move out
+}

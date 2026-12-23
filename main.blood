@@ -1,0 +1,1136 @@
+namespace solar_system
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Tick
+    TogglePause
+    ResetCamera
+    SetSpeed { rate: u64 }
+    SetFocus { idx: u64 }
+    ToggleOrbits
+    ToggleLabels
+    ToggleMoons
+    ToggleBelt
+    DragStart { x: f32, y: f32 }
+    DragMove { x: f32, y: f32 }
+    DragEnd
+    ZoomWheel { dy: f32 }
+    OrbitStep { dx: f32, dy: f32 }
+    ZoomStep { zoom_in: bool }
+    Quit
+}
+
+@derive(Copy)
+priv enum SortedSphereKind {
+    Body { idx: u64 }
+    Moon { idx: u64 }
+}
+
+@derive(Copy)
+priv struct SortedSphere {
+    depth: f64
+    sx: f32
+    sy: f32
+    scale: f64
+    pos: Vec3
+    kind: SortedSphereKind
+}
+
+priv fn to_ui_color(c: Rgb, a: f32) -> ui.Color {
+    ui.Color.srgb(c.r, c.g, c.b, a)
+}
+
+priv fn fill_circle(mut v: ui.View<Msg>, cx: f32, cy: f32, r: f32, fill: ui.Color) {
+    if r <= 0.15 { return }
+    let d = r * 2.0
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect { x: cx - r, y: cy - r, w: d, h: d },
+        fill,
+        radius: r,
+    })
+}
+
+priv fn stroke_circle(mut v: ui.View<Msg>, cx: f32, cy: f32, r: f32, w: f32, color: ui.Color) {
+    if r <= 0.5 { return }
+    let d = r * 2.0
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect { x: cx - r, y: cy - r, w: d, h: d },
+        fill: ui.Color.clear(),
+        radius: r,
+        border_w: w,
+        border_color: color,
+    })
+}
+
+priv fn in_bounds(x: f32, y: f32, vw: f32, vh: f32, margin: f32) -> bool {
+    x >= -margin && x <= vw + margin && y >= -margin && y <= vh + margin
+}
+
+/// Evaluates a point on Saturn's 26.7-degree tilted ring plane at radius `rad` and angle `theta`.
+priv fn saturn_ring_point(center: Vec3, rad: f64, theta: f64) -> Vec3 {
+    let lx = rad * std.f64.cos(theta)
+    let lz = rad * std.f64.sin(theta)
+    let tilt = deg_to_rad(26.7)
+    let ct = std.f64.cos(tilt)
+    let st = std.f64.sin(tilt)
+    // Slight roll + pitch tilt so rings show iconic 3D perspective.
+    let ry = lz * st
+    let rz = lz * ct
+    let yaw = deg_to_rad(18.0)
+    let cy = std.f64.cos(yaw)
+    let sy = std.f64.sin(yaw)
+    let wx = lx * cy - rz * sy
+    let wz = lx * sy + rz * cy
+    center.add(vec3(wx, ry, wz))
+}
+
+@derive(Copy)
+priv struct RingBand {
+    rad: f64
+    width_scale: f32
+    tint: Rgb
+    alpha: f32
+}
+
+priv fn saturn_ring_bands() -> Vec<RingBand> {
+    [
+        // C-ring (faint translucent inner crepe ringlets).
+        RingBand { rad: 1.56, width_scale: 0.75, tint: rgb(156, 142, 120), alpha: 0.16 },
+        RingBand { rad: 1.62, width_scale: 0.80, tint: rgb(166, 150, 126), alpha: 0.20 },
+        RingBand { rad: 1.68, width_scale: 0.85, tint: rgb(176, 160, 134), alpha: 0.25 },
+        RingBand { rad: 1.74, width_scale: 0.85, tint: rgb(186, 168, 140), alpha: 0.30 },
+        // B-ring (dense bright concentric ringlets with subtle tonal banding).
+        RingBand { rad: 1.82, width_scale: 0.95, tint: rgb(228, 206, 164), alpha: 0.54 },
+        RingBand { rad: 1.87, width_scale: 1.05, tint: rgb(242, 222, 180), alpha: 0.72 },
+        RingBand { rad: 1.91, width_scale: 0.90, tint: rgb(224, 200, 156), alpha: 0.62 },
+        RingBand { rad: 1.96, width_scale: 1.10, tint: rgb(246, 228, 188), alpha: 0.80 },
+        RingBand { rad: 2.00, width_scale: 0.95, tint: rgb(236, 214, 170), alpha: 0.74 },
+        RingBand { rad: 2.05, width_scale: 1.05, tint: rgb(248, 232, 194), alpha: 0.84 },
+        RingBand { rad: 2.09, width_scale: 0.90, tint: rgb(226, 204, 160), alpha: 0.68 },
+        RingBand { rad: 2.14, width_scale: 1.05, tint: rgb(242, 220, 176), alpha: 0.78 },
+        RingBand { rad: 2.18, width_scale: 0.95, tint: rgb(232, 210, 166), alpha: 0.72 },
+        RingBand { rad: 2.23, width_scale: 1.00, tint: rgb(240, 218, 174), alpha: 0.76 },
+        RingBand { rad: 2.27, width_scale: 0.85, tint: rgb(216, 194, 152), alpha: 0.58 },
+        // Cassini Division gap (2.28 .. 2.43).
+        // A-ring (fine champagne-gold ringlets with Encke gap around 2.68).
+        RingBand { rad: 2.44, width_scale: 0.95, tint: rgb(214, 196, 162), alpha: 0.54 },
+        RingBand { rad: 2.49, width_scale: 1.00, tint: rgb(222, 204, 168), alpha: 0.60 },
+        RingBand { rad: 2.53, width_scale: 0.85, tint: rgb(198, 182, 150), alpha: 0.48 },
+        RingBand { rad: 2.58, width_scale: 0.95, tint: rgb(218, 200, 166), alpha: 0.58 },
+        RingBand { rad: 2.63, width_scale: 0.90, tint: rgb(208, 190, 156), alpha: 0.52 },
+        // Encke gap (2.64 .. 2.71).
+        RingBand { rad: 2.72, width_scale: 0.85, tint: rgb(214, 198, 166), alpha: 0.48 },
+        RingBand { rad: 2.76, width_scale: 0.80, tint: rgb(202, 186, 156), alpha: 0.42 },
+        // Thin outer F-ring ringlets.
+        RingBand { rad: 2.83, width_scale: 0.70, tint: rgb(228, 214, 184), alpha: 0.36 },
+        RingBand { rad: 2.86, width_scale: 0.65, tint: rgb(212, 198, 172), alpha: 0.24 },
+    ]
+}
+
+/// Draws a slice (`from_idx..to_idx`) of either the back half (`front == false`) or front half
+/// (`front == true`) of Saturn's 3D rings as delicate concentric quadratic Bezier ringlets.
+priv fn paint_saturn_rings_canvas(
+    sat_pos: Vec3,
+    sat_depth: f64,
+    sat_scale: f64,
+    front: bool,
+    from_idx: u64,
+    to_idx: u64,
+    basis: CameraBasis,
+    vw: f32,
+    vh: f32,
+    mut c: ui.canvas.Ctx,
+) {
+    let bands = saturn_ring_bands()
+    let segs = 40u64
+    let step = std.f64.TAU / segs.to_f64()
+    let base_w = std.f32.clamp((0.032 * sat_scale).to_f32(), 0.55, 1.75)
+
+    for b_i in from_idx..to_idx {
+        if b_i >= bands.len() { break }
+        let band = bands[b_i]
+        let stroke = ui.canvas.StrokeStyle {
+            width: std.f32.clamp(base_w * band.width_scale, 0.5, 1.9),
+            ink: to_ui_color(band.tint, band.alpha),
+            caps: ui.CAP_ROUND,
+        }
+        let prev = basis.project(saturn_ring_point(sat_pos, band.rad, 0.0))
+        for k in 1..=segs {
+            let a0 = (k - 1).to_f64() * step
+            let a1 = if k == segs { 0.0 } else { k.to_f64() * step }
+            let am = a0 + step * 0.5
+            let mid = basis.project(saturn_ring_point(sat_pos, band.rad, am))
+            let cur = basis.project(saturn_ring_point(sat_pos, band.rad, a1))
+            if prev is .Some(p0) {
+                if cur is .Some(p1) {
+                    if mid is .Some(pm) {
+                        let is_front = pm.depth <= sat_depth
+                        if is_front == front {
+                            let pt0 = ui.canvas.Pt.new(p0.x, p0.y)
+                            let pt1 = ui.canvas.Pt.new(p1.x, p1.y)
+                            if seg_intersects_view(pt0, pt1, vw, vh) && ui.canvas.Pt.dist(pt0, pt1) < 1200.0 {
+                                let ctrl = ui.canvas.Pt.new(
+                                    2.0 * pm.x - 0.5 * (p0.x + p1.x),
+                                    2.0 * pm.y - 0.5 * (p0.y + p1.y),
+                                )
+                                c.quad_bezier(pt0, ctrl, pt1, stroke)
+                            }
+                        }
+                    }
+                }
+            }
+            prev = cur
+        }
+    }
+}
+
+priv fn paint_stars_layer(s: SimState, basis: CameraBasis, vw: f32, vh: f32, mut v: ui.View<Msg>) {
+    // Soft deep-space radial tint behind the Sun.
+    if basis.project(vec3(0.0, 0.0, 0.0)) is .Some(sp) {
+        let glow_r = std.f32.clamp((14.0 * sp.scale).to_f32(), 42.0, 220.0)
+        fill_circle(mut v, sp.x, sp.y, glow_r, ui.Color.srgb(28, 38, 68, 0.22))
+    }
+
+    for i in 0..s.stars.len() {
+        let st = s.stars[i]
+        if basis.project_dir(st.dir) is .Some((sx, sy)) {
+            if sx >= 0.0 && sx <= vw && sy >= 0.0 && sy <= vh {
+                let r = st.size * 0.5
+                fill_circle(mut v, sx, sy, r, to_ui_color(st.color, st.brightness))
+            }
+        }
+    }
+}
+
+priv fn seg_intersects_view(a: ui.canvas.Pt, b: ui.canvas.Pt, vw: f32, vh: f32) -> bool {
+    let min_x = std.f32.min(a.x, b.x)
+    let max_x = std.f32.max(a.x, b.x)
+    let min_y = std.f32.min(a.y, b.y)
+    let max_y = std.f32.max(a.y, b.y)
+    max_x >= -32.0 && min_x <= vw + 32.0 && max_y >= -32.0 && min_y <= vh + 32.0
+}
+
+priv fn paint_orbit_canvas(
+    spec: BodySpec,
+    focused: bool,
+    basis: CameraBasis,
+    vw: f32,
+    vh: f32,
+    mut c: ui.canvas.Ctx,
+) {
+    // 96 quadratic Bezier arcs per planet (192 angular samples = 1.875 deg resolution).
+    let segs = 96u64
+    let step = std.f64.TAU / segs.to_f64()
+    let col = if focused {
+        to_ui_color(spec.rim, 0.74)
+    } else {
+        to_ui_color(spec.color, 0.26)
+    }
+    let stroke = ui.canvas.StrokeStyle {
+        width: if focused { 1.7 } else { 1.0 },
+        ink: col,
+        caps: ui.CAP_ROUND,
+    }
+
+    let prev = basis.project(orbit_point(spec, 0.0))
+    for k in 1..=segs {
+        let a0 = (k - 1).to_f64() * step
+        let a1 = if k == segs { 0.0 } else { k.to_f64() * step }
+        let am = a0 + step * 0.5
+        let mid = basis.project(orbit_point(spec, am))
+        let cur = basis.project(orbit_point(spec, a1))
+        if prev is .Some(p0) {
+            if cur is .Some(p1) {
+                let pt0 = ui.canvas.Pt.new(p0.x, p0.y)
+                let pt1 = ui.canvas.Pt.new(p1.x, p1.y)
+                if seg_intersects_view(pt0, pt1, vw, vh) && ui.canvas.Pt.dist(pt0, pt1) < 2400.0 {
+                    if mid is .Some(pm) {
+                        // Quadratic Bezier passing exactly through p0, pm (at t=0.5), and p1.
+                        let ctrl = ui.canvas.Pt.new(
+                            2.0 * pm.x - 0.5 * (p0.x + p1.x),
+                            2.0 * pm.y - 0.5 * (p0.y + p1.y),
+                        )
+                        c.quad_bezier(pt0, ctrl, pt1, stroke)
+                    } else {
+                        c.line(pt0, pt1, stroke)
+                    }
+                }
+            }
+        }
+        prev = cur
+    }
+}
+
+priv fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+priv fn smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = std.f64.clamp((x - e0) / (e1 - e0), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn color_from_f64(r: f64, g: f64, b: f64, a: f32) -> ui.Color {
+    let cr = std.f64.clamp(r, 0.0, 255.0).to_u64().to_u8()
+    let cg = std.f64.clamp(g, 0.0, 255.0).to_u64().to_u8()
+    let cb = std.f64.clamp(b, 0.0, 255.0).to_u64().to_u8()
+    ui.Color.srgb(cr, cg, cb, a)
+}
+
+/// Evaluates physically inspired 3D sphere shading (Lambertian diffuse + terminator wrap +
+/// camera-dependent Blinn-Phong specular + sunlit Fresnel atmospheric limb) for a surface normal `n`.
+pub fn shade_sphere_vertex(
+    n: Vec3,
+    light_dir: Vec3,
+    view_dir: Vec3,
+    uz: f64,
+    day: Rgb,
+    night: Rgb,
+    rim: Rgb,
+    spec_strength: f64,
+) -> ui.Color {
+    let ndotl = n.dot(light_dir)
+    // Soft twilight transition across the day/night terminator.
+    let raw_diff = std.f64.clamp((ndotl + 0.06) / 1.06, 0.0, 1.0)
+    let diff = std.f64.pow(raw_diff, 0.90)
+
+    // Deep night side gets a darker ambient shadow so the unlit hemisphere clearly reads as night.
+    let nr = night.r.to_f64() * 0.42
+    let ng = night.g.to_f64() * 0.42
+    let nb = night.b.to_f64() * 0.42
+
+    let r = lerp_f64(nr, day.r.to_f64(), diff)
+    let g = lerp_f64(ng, day.g.to_f64(), diff)
+    let b = lerp_f64(nb, day.b.to_f64(), diff)
+
+    // Camera-dependent Blinn-Phong specular highlight on the lit side.
+    let half_v = light_dir.add(view_dir).norm()
+    let ndoth = std.f64.max(0.0, n.dot(half_v))
+    let spec = std.f64.pow(ndoth, 18.0) * smoothstep_f64(0.0, 0.25, ndotl) * spec_strength
+
+    // Atmospheric Fresnel rim scattering on the Sun-facing limb (creates backlit crescents too).
+    let fresnel = std.f64.pow(std.f64.clamp(1.0 - uz, 0.0, 1.0), 2.5)
+    let rim_amt = fresnel * smoothstep_f64(-0.22, 0.35, ndotl) * 0.46
+
+    // Subtle limb darkening at grazing viewing angles on the lit face.
+    let limb_shade = 0.76 + 0.24 * std.f64.sqrt(std.f64.clamp(uz, 0.0, 1.0))
+
+    let fr = r * limb_shade + rim.r.to_f64() * rim_amt + 255.0 * spec
+    let fg = g * limb_shade + rim.g.to_f64() * rim_amt + 250.0 * spec
+    let fb = b * limb_shade + rim.b.to_f64() * rim_amt + 240.0 * spec
+    color_from_f64(fr, fg, fb, 1.0)
+}
+
+const TRI_ALL_SHARP: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+const TRI_OUTER_BC_AA: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+
+/// Emits a watertight quad strip segment `(in0, in1) -> (out0, out1)` with consistent winding
+/// and exact top-left fill rule on all interior seams. When `outer_aa` is true, the outer
+/// silhouette edge `out0 -> out1` stays anti-aliased.
+priv fn emit_ring_quad(
+    mut c: ui.canvas.Ctx,
+    in0: ui.canvas.Pt,
+    in1: ui.canvas.Pt,
+    out0: ui.canvas.Pt,
+    out1: ui.canvas.Pt,
+    c_in0: ui.Color,
+    c_in1: ui.Color,
+    c_out0: ui.Color,
+    c_out1: ui.Color,
+    outer_aa: bool,
+) {
+    let flags_a = if outer_aa { TRI_OUTER_BC_AA } else { TRI_ALL_SHARP }
+    c.tri(in0, out0, out1, c_in0, c_out0, c_out1, flags_a)
+    c.tri(in0, out1, in1, c_in0, c_out1, c_in1, TRI_ALL_SHARP)
+}
+
+/// Renders a smooth radial Gouraud-shaded solar corona fading continuously to alpha 0
+/// with watertight interior seams (no visible radial spoke lines).
+priv fn paint_sun_corona_canvas(sx: f32, sy: f32, r: f32, mut c: ui.canvas.Ctx) {
+    let segs = 30u64
+    let dtheta = std.f64.TAU / segs.to_f64()
+    let r0 = r * 0.96
+    let r1 = r * 1.65
+    let r2 = r * 3.25
+    let c0 = ui.Color.srgb(255, 206, 92, 0.48)
+    let c1 = ui.Color.srgb(255, 148, 38, 0.14)
+    let c2 = ui.Color.srgb(255, 118, 24, 0.0)
+
+    for k in 0..segs {
+        let a0 = k.to_f64() * dtheta
+        let a1 = if k + 1 == segs { 0.0 } else { (k + 1).to_f64() * dtheta }
+        let ca0 = std.f64.cos(a0).to_f32()
+        let sa0 = std.f64.sin(a0).to_f32()
+        let ca1 = std.f64.cos(a1).to_f32()
+        let sa1 = std.f64.sin(a1).to_f32()
+
+        let p00 = ui.canvas.Pt.new(sx + r0 * ca0, sy - r0 * sa0)
+        let p01 = ui.canvas.Pt.new(sx + r0 * ca1, sy - r0 * sa1)
+        let p10 = ui.canvas.Pt.new(sx + r1 * ca0, sy - r1 * sa0)
+        let p11 = ui.canvas.Pt.new(sx + r1 * ca1, sy - r1 * sa1)
+        let p20 = ui.canvas.Pt.new(sx + r2 * ca0, sy - r2 * sa0)
+        let p21 = ui.canvas.Pt.new(sx + r2 * ca1, sy - r2 * sa1)
+
+        emit_ring_quad(mut c, p00, p01, p10, p11, c0, c0, c1, c1, false)
+        emit_ring_quad(mut c, p10, p11, p20, p21, c1, c1, c2, c2, true)
+    }
+}
+
+/// Renders one pass (`inner == true`: center + ring 1 = 90 tris; `inner == false`: rings 2 + 3 = 120 tris)
+/// of a 210-triangle watertight limb-darkened 3D Sun sphere.
+priv fn paint_sun_sphere_canvas(
+    sx: f32,
+    sy: f32,
+    r: f32,
+    inner: bool,
+    focused: bool,
+    mut c: ui.canvas.Ctx,
+) {
+    let segs = 30u64
+    let dtheta = std.f64.TAU / segs.to_f64()
+    let center = ui.canvas.Pt.new(sx, sy)
+    let c_center = ui.Color.srgb(255, 253, 234, 1.0)
+    let c_r1 = ui.Color.srgb(255, 246, 200, 1.0)
+    let c_r2 = ui.Color.srgb(255, 228, 138, 1.0)
+    let c_r3 = ui.Color.srgb(255, 198, 82, 1.0)
+    let c_limb = ui.Color.srgb(255, 158, 44, 1.0)
+
+    let rad1 = r * 0.30
+    let rad2 = r * 0.58
+    let rad3 = r * 0.82
+    let rad4 = r
+
+    for k in 0..segs {
+        let a0 = k.to_f64() * dtheta
+        let a1 = if k + 1 == segs { 0.0 } else { (k + 1).to_f64() * dtheta }
+        let ca0 = std.f64.cos(a0).to_f32()
+        let sa0 = std.f64.sin(a0).to_f32()
+        let ca1 = std.f64.cos(a1).to_f32()
+        let sa1 = std.f64.sin(a1).to_f32()
+
+        if inner {
+            let p10 = ui.canvas.Pt.new(sx + rad1 * ca0, sy - rad1 * sa0)
+            let p11 = ui.canvas.Pt.new(sx + rad1 * ca1, sy - rad1 * sa1)
+            let p20 = ui.canvas.Pt.new(sx + rad2 * ca0, sy - rad2 * sa0)
+            let p21 = ui.canvas.Pt.new(sx + rad2 * ca1, sy - rad2 * sa1)
+            c.tri(center, p10, p11, c_center, c_r1, c_r1, TRI_ALL_SHARP)
+            emit_ring_quad(mut c, p10, p11, p20, p21, c_r1, c_r1, c_r2, c_r2, false)
+        } else {
+            let p20 = ui.canvas.Pt.new(sx + rad2 * ca0, sy - rad2 * sa0)
+            let p21 = ui.canvas.Pt.new(sx + rad2 * ca1, sy - rad2 * sa1)
+            let p30 = ui.canvas.Pt.new(sx + rad3 * ca0, sy - rad3 * sa0)
+            let p31 = ui.canvas.Pt.new(sx + rad3 * ca1, sy - rad3 * sa1)
+            let p40 = ui.canvas.Pt.new(sx + rad4 * ca0, sy - rad4 * sa0)
+            let p41 = ui.canvas.Pt.new(sx + rad4 * ca1, sy - rad4 * sa1)
+            emit_ring_quad(mut c, p20, p21, p30, p31, c_r2, c_r2, c_r3, c_r3, false)
+            emit_ring_quad(mut c, p30, p31, p40, p41, c_r3, c_r3, c_limb, c_limb, true)
+        }
+    }
+
+    if !inner && focused {
+        let st = ui.canvas.StrokeStyle {
+            width: 1.3,
+            ink: ui.Color.srgb(255, 224, 140, 0.72),
+            caps: ui.CAP_ROUND,
+        }
+        c.arc(center, r * 1.45 + 5.0, 0.0, std.f32.PI, st)
+        c.arc(center, r * 1.45 + 5.0, std.f32.PI, std.f32.TAU, st)
+    }
+}
+
+/// Renders one watertight pass of a 210-triangle 3D Gouraud-shaded planet sphere
+/// (`inner == true`: rings 0..2 = 90 tris; `inner == false`: rings 2..4 = 120 tris)
+/// using exact top-left fill on all interior seams and smooth anti-aliasing on the outer limb.
+priv fn paint_planet_sphere_pass(
+    pos: Vec3,
+    sx: f32,
+    sy: f32,
+    r: f32,
+    day: Rgb,
+    night: Rgb,
+    rim: Rgb,
+    spec_strength: f64,
+    inner: bool,
+    focused: bool,
+    basis: CameraBasis,
+    mut c: ui.canvas.Ctx,
+) {
+    let view_dir = basis.eye.sub(pos).norm()
+    let x_axis = basis.up.cross(view_dir).norm()
+    let y_axis = view_dir.cross(x_axis).norm()
+    let light_dir = vec3(0.0, 0.0, 0.0).sub(pos).norm()
+
+    let center = ui.canvas.Pt.new(sx, sy)
+    let c_center = shade_sphere_vertex(view_dir, light_dir, view_dir, 1.0, day, night, rim, spec_strength)
+
+    let segs = 30u64
+    let dtheta = std.f64.TAU / segs.to_f64()
+
+    // 4 concentric rings spaced evenly in surface polar angle (0, 17, 35, 55, 90 deg).
+    let rho1 = 0.30
+    let uz1 = std.f64.sqrt(1.0 - rho1 * rho1)
+    let rho2 = 0.58
+    let uz2 = std.f64.sqrt(1.0 - rho2 * rho2)
+    let rho3 = 0.82
+    let uz3 = std.f64.sqrt(1.0 - rho3 * rho3)
+
+    for k in 0..segs {
+        let a0 = k.to_f64() * dtheta
+        let a1 = if k + 1 == segs { 0.0 } else { (k + 1).to_f64() * dtheta }
+        let ca0 = std.f64.cos(a0)
+        let sa0 = std.f64.sin(a0)
+        let ca1 = std.f64.cos(a1)
+        let sa1 = std.f64.sin(a1)
+
+        // Ring 2 is shared cleanly between inner and outer passes with identical vertex coordinates.
+        let n20 = x_axis.scale(rho2 * ca0).add(y_axis.scale(rho2 * sa0)).add(view_dir.scale(uz2))
+        let n21 = x_axis.scale(rho2 * ca1).add(y_axis.scale(rho2 * sa1)).add(view_dir.scale(uz2))
+        let c20 = shade_sphere_vertex(n20, light_dir, view_dir, uz2, day, night, rim, spec_strength)
+        let c21 = shade_sphere_vertex(n21, light_dir, view_dir, uz2, day, night, rim, spec_strength)
+        let p20 = ui.canvas.Pt.new(sx + (rho2 * ca0).to_f32() * r, sy - (rho2 * sa0).to_f32() * r)
+        let p21 = ui.canvas.Pt.new(sx + (rho2 * ca1).to_f32() * r, sy - (rho2 * sa1).to_f32() * r)
+
+        if inner {
+            let n10 = x_axis.scale(rho1 * ca0).add(y_axis.scale(rho1 * sa0)).add(view_dir.scale(uz1))
+            let n11 = x_axis.scale(rho1 * ca1).add(y_axis.scale(rho1 * sa1)).add(view_dir.scale(uz1))
+            let c10 = shade_sphere_vertex(n10, light_dir, view_dir, uz1, day, night, rim, spec_strength)
+            let c11 = shade_sphere_vertex(n11, light_dir, view_dir, uz1, day, night, rim, spec_strength)
+            let p10 = ui.canvas.Pt.new(sx + (rho1 * ca0).to_f32() * r, sy - (rho1 * sa0).to_f32() * r)
+            let p11 = ui.canvas.Pt.new(sx + (rho1 * ca1).to_f32() * r, sy - (rho1 * sa1).to_f32() * r)
+
+            c.tri(center, p10, p11, c_center, c10, c11, TRI_ALL_SHARP)
+            emit_ring_quad(mut c, p10, p11, p20, p21, c10, c11, c20, c21, false)
+        } else {
+            let n30 = x_axis.scale(rho3 * ca0).add(y_axis.scale(rho3 * sa0)).add(view_dir.scale(uz3))
+            let n31 = x_axis.scale(rho3 * ca1).add(y_axis.scale(rho3 * sa1)).add(view_dir.scale(uz3))
+            let c30 = shade_sphere_vertex(n30, light_dir, view_dir, uz3, day, night, rim, spec_strength)
+            let c31 = shade_sphere_vertex(n31, light_dir, view_dir, uz3, day, night, rim, spec_strength)
+            let p30 = ui.canvas.Pt.new(sx + (rho3 * ca0).to_f32() * r, sy - (rho3 * sa0).to_f32() * r)
+            let p31 = ui.canvas.Pt.new(sx + (rho3 * ca1).to_f32() * r, sy - (rho3 * sa1).to_f32() * r)
+
+            let n40 = x_axis.scale(ca0).add(y_axis.scale(sa0))
+            let n41 = x_axis.scale(ca1).add(y_axis.scale(sa1))
+            let c40 = shade_sphere_vertex(n40, light_dir, view_dir, 0.0, day, night, rim, spec_strength)
+            let c41 = shade_sphere_vertex(n41, light_dir, view_dir, 0.0, day, night, rim, spec_strength)
+            let p40 = ui.canvas.Pt.new(sx + ca0.to_f32() * r, sy - sa0.to_f32() * r)
+            let p41 = ui.canvas.Pt.new(sx + ca1.to_f32() * r, sy - sa1.to_f32() * r)
+
+            emit_ring_quad(mut c, p20, p21, p30, p31, c20, c21, c30, c31, false)
+            emit_ring_quad(mut c, p30, p31, p40, p41, c30, c31, c40, c41, true)
+        }
+    }
+
+    if !inner && focused {
+        let st = ui.canvas.StrokeStyle {
+            width: 1.4,
+            ink: ui.Color.srgb(148, 206, 255, 0.86),
+            caps: ui.CAP_ROUND,
+        }
+        c.arc(center, r + 6.5, 0.0, std.f32.PI, st)
+        c.arc(center, r + 6.5, std.f32.PI, std.f32.TAU, st)
+    }
+}
+
+/// Renders a watertight 60-triangle 3D Gouraud-shaded moon sphere.
+priv fn paint_moon_sphere_canvas(
+    pos: Vec3,
+    sx: f32,
+    sy: f32,
+    r: f32,
+    day: Rgb,
+    night: Rgb,
+    basis: CameraBasis,
+    mut c: ui.canvas.Ctx,
+) {
+    let view_dir = basis.eye.sub(pos).norm()
+    let x_axis = basis.up.cross(view_dir).norm()
+    let y_axis = view_dir.cross(x_axis).norm()
+    let light_dir = vec3(0.0, 0.0, 0.0).sub(pos).norm()
+
+    let center = ui.canvas.Pt.new(sx, sy)
+    let c_center = shade_sphere_vertex(view_dir, light_dir, view_dir, 1.0, day, night, day, 0.08)
+
+    let segs = 20u64
+    let dtheta = std.f64.TAU / segs.to_f64()
+    let rho1 = 0.56
+    let uz1 = std.f64.sqrt(1.0 - rho1 * rho1)
+
+    for k in 0..segs {
+        let a0 = k.to_f64() * dtheta
+        let a1 = if k + 1 == segs { 0.0 } else { (k + 1).to_f64() * dtheta }
+        let ca0 = std.f64.cos(a0)
+        let sa0 = std.f64.sin(a0)
+        let ca1 = std.f64.cos(a1)
+        let sa1 = std.f64.sin(a1)
+
+        let n10 = x_axis.scale(rho1 * ca0).add(y_axis.scale(rho1 * sa0)).add(view_dir.scale(uz1))
+        let n11 = x_axis.scale(rho1 * ca1).add(y_axis.scale(rho1 * sa1)).add(view_dir.scale(uz1))
+        let c10 = shade_sphere_vertex(n10, light_dir, view_dir, uz1, day, night, day, 0.08)
+        let c11 = shade_sphere_vertex(n11, light_dir, view_dir, uz1, day, night, day, 0.08)
+        let p10 = ui.canvas.Pt.new(sx + (rho1 * ca0).to_f32() * r, sy - (rho1 * sa0).to_f32() * r)
+        let p11 = ui.canvas.Pt.new(sx + (rho1 * ca1).to_f32() * r, sy - (rho1 * sa1).to_f32() * r)
+
+        let n20 = x_axis.scale(ca0).add(y_axis.scale(sa0))
+        let n21 = x_axis.scale(ca1).add(y_axis.scale(sa1))
+        let c20 = shade_sphere_vertex(n20, light_dir, view_dir, 0.0, day, night, day, 0.08)
+        let c21 = shade_sphere_vertex(n21, light_dir, view_dir, 0.0, day, night, day, 0.08)
+        let p20 = ui.canvas.Pt.new(sx + ca0.to_f32() * r, sy - sa0.to_f32() * r)
+        let p21 = ui.canvas.Pt.new(sx + ca1.to_f32() * r, sy - sa1.to_f32() * r)
+
+        c.tri(center, p10, p11, c_center, c10, c11, TRI_ALL_SHARP)
+        emit_ring_quad(mut c, p10, p11, p20, p21, c10, c11, c20, c21, true)
+    }
+}
+
+priv fn paint_belt_layer(
+    s: SimState,
+    basis: CameraBasis,
+    vw: f32,
+    vh: f32,
+    mut v: ui.View<Msg>,
+) {
+    for a_idx in 0..s.asteroids.len() {
+        let ast = s.asteroids[a_idx]
+        let apos = asteroid_pos_at(ast, s.day)
+        if basis.project(apos) is .Some(pr) {
+            if in_bounds(pr.x, pr.y, vw, vh, 12.0) {
+                let r = std.f32.clamp((0.095 * pr.scale).to_f32(), 0.75, 2.2)
+                let col = ui.Color.srgb(ast.shade, ast.shade - 10u8, ast.shade - 22u8, 0.56)
+                fill_circle(mut v, pr.x, pr.y, r, col)
+            }
+        }
+    }
+}
+
+priv fn collect_sorted_spheres(
+    s: SimState,
+    basis: CameraBasis,
+    vw: f32,
+    vh: f32,
+) -> Vec<SortedSphere> {
+    let body_positions = Vec.with_capacity<Vec3>(s.bodies.len())
+    let items = Vec.with_capacity<SortedSphere>(s.bodies.len() + s.moons.len())
+
+    for i in 0..s.bodies.len() {
+        let st = body_state_at(s.bodies[i], s.day)
+        body_positions.push(st.pos)
+        if basis.project(st.pos) is .Some(p) {
+            if in_bounds(p.x, p.y, vw, vh, 240.0) {
+                items.push(SortedSphere {
+                    depth: p.depth,
+                    sx: p.x,
+                    sy: p.y,
+                    scale: p.scale,
+                    pos: st.pos,
+                    kind: .Body { idx: i },
+                })
+            }
+        }
+    }
+
+    if s.show_moons {
+        for m_idx in 0..s.moons.len() {
+            let moon = s.moons[m_idx]
+            if moon.parent < body_positions.len() {
+                let mpos = moon_pos_at(moon, body_positions[moon.parent], s.day)
+                if basis.project(mpos) is .Some(p) {
+                    if in_bounds(p.x, p.y, vw, vh, 40.0) {
+                        items.push(SortedSphere {
+                            depth: p.depth,
+                            sx: p.x,
+                            sy: p.y,
+                            scale: p.scale,
+                            pos: mpos,
+                            kind: .Moon { idx: m_idx },
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    // Sort back-to-front (largest camera depth first).
+    items.sort_by { a, b =>
+        if a.depth > b.depth {
+            .Less
+        } else if a.depth < b.depth {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    move items
+}
+
+priv fn paint_labels_layer(
+    s: SimState,
+    basis: CameraBasis,
+    vw: f32,
+    vh: f32,
+    mut v: ui.View<Msg>,
+) {
+    if s.show_labels {
+        let label_font = ui.Font { size_pt: 11.5 }
+        let focus_font = ui.Font { size_pt: 12.5 }
+        for i in 0..s.bodies.len() {
+            let st = body_state_at(s.bodies[i], s.day)
+            if basis.project(st.pos) is .Some(p) {
+                if p.x >= 8.0 && p.x <= vw - 64.0 && p.y >= 16.0 && p.y <= vh - 16.0 {
+                    let r = std.f32.clamp((s.bodies[i].radius_vis * p.scale).to_f32(), 3.0, 96.0)
+                    let focused = i == s.focus
+                    let col = if focused {
+                        ui.Color.srgb(245, 250, 255, 0.98)
+                    } else {
+                        ui.Color.srgb(176, 194, 224, 0.80)
+                    }
+                    let _ = v.paint_text(
+                        s.bodies[i].name,
+                        ui.PaintText {
+                            at: ui.Rect { x: p.x + r + 6.0, y: p.y - 7.0, w: 96.0, h: 18.0 },
+                            color: col,
+                            font: if focused { focus_font } else { label_font },
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    // Subtle top-left viewport title and hint.
+    let _ = v.paint_text(
+        "SOLAR SYSTEM 3D",
+        ui.PaintText {
+            at: ui.Rect { x: 18.0, y: 14.0, w: 220.0, h: 20.0 },
+            color: ui.Color.srgb(218, 232, 255, 0.88),
+            font: ui.Font { size_pt: 13.0 },
+        },
+    )
+    let _ = v.paint_text(
+        "Drag to orbit  ·  Scroll to zoom  ·  Space: pause  ·  0-8: focus",
+        ui.PaintText {
+            at: ui.Rect { x: 18.0, y: 34.0, w: 460.0, h: 18.0 },
+            color: ui.Color.srgb(138, 158, 192, 0.72),
+            font: ui.Font { size_pt: 11.0 },
+        },
+    )
+}
+
+priv fn draw_sidebar(s: SimState, vh: f32, mut v: ui.View<Msg>) {
+    let sidebar_style = v.style(
+        ui.Style.plain()
+            .with_bg(ui.Color.srgb(11, 16, 29, 1.0))
+            .with_border(1.0, ui.Color.srgb(28, 39, 64, 1.0))
+            .with_pad_all(14.0),
+    )
+    let card_style = v.style(
+        ui.Style.plain()
+            .with_bg(ui.Color.srgb(17, 24, 42, 1.0))
+            .with_border(1.0, ui.Color.srgb(35, 48, 78, 1.0))
+            .with_radius(8.0)
+            .with_pad_all(10.0),
+    )
+    let title_style = v.style(
+        ui.Style.plain()
+            .with_color(ui.Color.srgb(236, 243, 255, 1.0))
+            .with_font(ui.Font { size_pt: 15.0 }),
+    )
+    let section_style = v.style(
+        ui.Style.plain()
+            .with_color(ui.Color.srgb(132, 152, 188, 1.0))
+            .with_font(ui.Font { size_pt: 11.0 }),
+    )
+    let body_text = v.style(
+        ui.Style.plain()
+            .with_color(ui.Color.srgb(206, 220, 242, 1.0))
+            .with_font(ui.Font { size_pt: 12.0 }),
+    )
+    let muted_text = v.style(
+        ui.Style.plain()
+            .with_color(ui.Color.srgb(142, 160, 190, 1.0))
+            .with_font(ui.Font { size_pt: 11.0 }),
+    )
+
+    v.col(
+        "sidebar",
+        ui.Box {
+            w: .Fixed { pt: 268.0 },
+            h: .Fixed { pt: vh },
+            gap: 10.0,
+            style: sidebar_style,
+        },
+    ) { mut v =>
+        // Simulation clock.
+        let years = s.day / 365.256
+        v.col("clock", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("h_title", "Orbital Telemetry", title_style)
+            v.text(
+                "h_time",
+                "Day ${fmt_fixed(s.day, 1)}  (${fmt_fixed(years, 2)} yr)",
+                muted_text,
+            )
+        }
+
+        // Play / Pause + Reset.
+        v.row("playback", ui.Box { gap: 8.0 }) { mut v =>
+            let play_label = if s.paused { "Resume" } else { "Pause" }
+            ui.kit.button(
+                mut v,
+                "btn_play",
+                play_label,
+                ui.kit.ButtonStyle { kind: .Primary, size: .Sm, fill: true },
+                .Dark,
+                .TogglePause,
+            )
+            ui.kit.button(
+                mut v,
+                "btn_reset",
+                "Reset View",
+                ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, fill: true },
+                .Dark,
+                .ResetCamera,
+            )
+        }
+
+        // Speed presets (days per second).
+        v.col("speed_sec", ui.Box { gap: 5.0 }) { mut v =>
+            v.text("spd_lbl", "TIME WARP (DAYS / SEC)", section_style)
+            v.row("spd_row", ui.Box { gap: 4.0 }) { mut v =>
+                let rates: Vec<u64> = [1, 10, 24, 90, 365]
+                let labels: Vec<str> = ["1d", "10d", "24d", "90d", "1y"]
+                for i in 0..rates.len() {
+                    let rate = rates[i]
+                    let active = std.f64.abs(s.days_per_sec - rate.to_f64()) < 0.5
+                    let kind = if active { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Secondary }
+                    ui.kit.button(
+                        mut v,
+                        "spd_${i}",
+                        labels[i],
+                        ui.kit.ButtonStyle { kind, size: .Sm, fill: true },
+                        .Dark,
+                        .SetSpeed { rate },
+                    )
+                }
+            }
+        }
+
+        ui.kit.divider_h(mut v, "div_1", .Dark)
+
+        // Visibility switches.
+        v.col("toggles", ui.Box { gap: 5.0 }) { mut v =>
+            v.text("vis_lbl", "LAYERS", section_style)
+            ui.kit.switch_compact(mut v, "sw_orbits", "3D Orbits (O)", s.show_orbits, .ToggleOrbits, .Dark)
+            ui.kit.switch_compact(mut v, "sw_labels", "Labels (L)", s.show_labels, .ToggleLabels, .Dark)
+            ui.kit.switch_compact(mut v, "sw_moons", "Major Moons (M)", s.show_moons, .ToggleMoons, .Dark)
+            ui.kit.switch_compact(mut v, "sw_belt", "Asteroid Belt (B)", s.show_belt, .ToggleBelt, .Dark)
+        }
+
+        ui.kit.divider_h(mut v, "div_2", .Dark)
+
+        // Body focus list (3x3 compact grid via 3 rows).
+        v.col("focus_sec", ui.Box { gap: 5.0 }) { mut v =>
+            v.text("foc_lbl", "CAMERA FOCUS (0-8)", section_style)
+            for row_i in 0..3u64 {
+                v.row("foc_row_${row_i}", ui.Box { gap: 4.0 }) { mut v =>
+                    for col_i in 0..3u64 {
+                        let idx = row_i * 3 + col_i
+                        if idx < s.bodies.len() {
+                            let active = idx == s.focus
+                            let kind = if active { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Ghost }
+                            ui.kit.button(
+                                mut v,
+                                "foc_${idx}",
+                                s.bodies[idx].name,
+                                ui.kit.ButtonStyle { kind, size: .Sm, fill: true },
+                                .Dark,
+                                .SetFocus { idx },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Focused body live telemetry card.
+        if s.focus < s.bodies.len() {
+            let spec = s.bodies[s.focus]
+            let live = body_state_at(spec, s.day)
+            v.col("tel_card", ui.Box { gap: 4.0, style: card_style }) { mut v =>
+                v.text("tel_name", spec.name, title_style)
+                v.text("tel_kind", spec.kind, muted_text)
+                if s.focus == 0 {
+                    v.text("tel_s1", "Mass: 1.989e30 kg (99.86%)", body_text)
+                    v.text("tel_s2", "Radius: 696,340 km", body_text)
+                    v.text("tel_s3", "Surface Temp: 5,778 K", body_text)
+                } else {
+                    v.text("tel_d", "Distance: ${fmt_fixed(live.dist_au, 3)} AU", body_text)
+                    v.text("tel_v", "Velocity: ${fmt_fixed(live.speed_kms, 2)} km/s", body_text)
+                    v.text("tel_p", "Period: ${fmt_fixed(spec.period_days, 1)} days", body_text)
+                    v.text(
+                        "tel_e",
+                        "Ecc: ${fmt_fixed(spec.ecc, 3)}  ·  Inc: ${fmt_fixed(spec.inc_deg, 2)} deg",
+                        muted_text,
+                    )
+                }
+            }
+        }
+    }
+}
+
+priv fn bind_shortcuts(mut v: ui.View<Msg>) {
+    let none = ui.Mods {}
+    v.key(.Space, none, .TogglePause)
+    v.key(.Char { ch: 'r' }, none, .ResetCamera)
+    v.key(.Char { ch: 'o' }, none, .ToggleOrbits)
+    v.key(.Char { ch: 'l' }, none, .ToggleLabels)
+    v.key(.Char { ch: 'm' }, none, .ToggleMoons)
+    v.key(.Char { ch: 'b' }, none, .ToggleBelt)
+    v.key(.Char { ch: '=' }, none, .ZoomStep { zoom_in: true })
+    v.key(.Char { ch: '+' }, none, .ZoomStep { zoom_in: true })
+    v.key(.Char { ch: '-' }, none, .ZoomStep { zoom_in: false })
+    v.key(.Left, none, .OrbitStep { dx: -18.0, dy: 0.0 })
+    v.key(.Right, none, .OrbitStep { dx: 18.0, dy: 0.0 })
+    v.key(.Up, none, .OrbitStep { dx: 0.0, dy: 14.0 })
+    v.key(.Down, none, .OrbitStep { dx: 0.0, dy: -14.0 })
+    v.key(.Char { ch: '0' }, none, .SetFocus { idx: 0 })
+    v.key(.Char { ch: '1' }, none, .SetFocus { idx: 1 })
+    v.key(.Char { ch: '2' }, none, .SetFocus { idx: 2 })
+    v.key(.Char { ch: '3' }, none, .SetFocus { idx: 3 })
+    v.key(.Char { ch: '4' }, none, .SetFocus { idx: 4 })
+    v.key(.Char { ch: '5' }, none, .SetFocus { idx: 5 })
+    v.key(.Char { ch: '6' }, none, .SetFocus { idx: 6 })
+    v.key(.Char { ch: '7' }, none, .SetFocus { idx: 7 })
+    v.key(.Char { ch: '8' }, none, .SetFocus { idx: 8 })
+    v.key(.Escape, none, .Quit)
+}
+
+pub fn draw(_win: ui.app.Main, s: SimState, mut v: ui.View<Msg>) {
+    bind_shortcuts(mut v)
+    let vp = v.vp()
+    let sidebar_w = 268.0f32
+    let vw = std.f32.max(320.0, vp.w - sidebar_w)
+    let vh = std.f32.max(240.0, vp.h)
+    let basis = s.cam.basis(vw, vh)
+
+    let space_bg = v.style(
+        ui.Style.plain()
+            .with_bg(ui.Color.srgb(4, 7, 17, 1.0)),
+    )
+
+    v.row("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.stack(
+            "viewport",
+            ui.Box {
+                w: .Fixed { pt: vw },
+                h: .Fixed { pt: vh },
+                style: space_bg,
+            },
+        ) { mut v =>
+            // Layer 1: 3D celestial starfield.
+            v.col("stars_layer", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh } }) { mut v =>
+                paint_stars_layer(s, basis, vw, vh, mut v)
+            }
+
+            // Layer 2: GPU anti-aliased 3D elliptical orbits (one smooth Bezier canvas per planet).
+            if s.show_orbits {
+                for b_idx in 1..s.bodies.len() {
+                    let spec = s.bodies[b_idx]
+                    let focused = b_idx == s.focus
+                    v.canvas_static("orbit_${b_idx}", ui.Size { w: vw, h: vh }) { mut c =>
+                        paint_orbit_canvas(spec, focused, basis, vw, vh, mut c)
+                    }
+                }
+            }
+
+            // Layer 3: Main asteroid belt dust between Mars and Jupiter.
+            if s.show_belt {
+                v.col("belt_layer", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh } }) { mut v =>
+                    paint_belt_layer(s, basis, vw, vh, mut v)
+                }
+            }
+
+            // Layer 4: Back-to-front depth-sorted 3D Gouraud-shaded spheres (Sun, planets, moons)
+            // with Saturn's 24 fine ringlets split directly behind and in front of Saturn's depth slot.
+            let sorted = collect_sorted_spheres(s, basis, vw, vh)
+            for i in 0..sorted.len() {
+                let it = sorted[i]
+                match it.kind {
+                    .Body { idx } => {
+                        let spec = s.bodies[idx]
+                        let raw_r = (spec.radius_vis * it.scale).to_f32()
+                        let r = std.f32.clamp(raw_r, if idx == 0 { 6.0 } else { 2.8 }, 135.0)
+                        let focused = idx == s.focus
+                        if idx == 0 {
+                            v.canvas_static("sun_corona", ui.Size { w: vw, h: vh }) { mut c =>
+                                paint_sun_corona_canvas(it.sx, it.sy, r, mut c)
+                            }
+                            v.canvas_static("body_0_in", ui.Size { w: vw, h: vh }) { mut c =>
+                                paint_sun_sphere_canvas(it.sx, it.sy, r, true, focused, mut c)
+                            }
+                            v.canvas_static("body_0_out", ui.Size { w: vw, h: vh }) { mut c =>
+                                paint_sun_sphere_canvas(it.sx, it.sy, r, false, focused, mut c)
+                            }
+                        } else {
+                            if spec.has_rings {
+                                v.canvas_static("saturn_ring_back_0", ui.Size { w: vw, h: vh }) { mut c =>
+                                    paint_saturn_rings_canvas(it.pos, it.depth, it.scale, false, 0, 12, basis, vw, vh, mut c)
+                                }
+                                v.canvas_static("saturn_ring_back_1", ui.Size { w: vw, h: vh }) { mut c =>
+                                    paint_saturn_rings_canvas(it.pos, it.depth, it.scale, false, 12, 24, basis, vw, vh, mut c)
+                                }
+                            }
+                            let spec_strength = if idx == 3 { 0.38 } else if idx == 7 || idx == 8 { 0.28 } else { 0.14 }
+                            v.canvas_static("body_${idx}_in", ui.Size { w: vw, h: vh }) { mut c =>
+                                paint_planet_sphere_pass(
+                                    it.pos,
+                                    it.sx,
+                                    it.sy,
+                                    r,
+                                    spec.color,
+                                    spec.night,
+                                    spec.rim,
+                                    spec_strength,
+                                    true,
+                                    focused,
+                                    basis,
+                                    mut c,
+                                )
+                            }
+                            v.canvas_static("body_${idx}_out", ui.Size { w: vw, h: vh }) { mut c =>
+                                paint_planet_sphere_pass(
+                                    it.pos,
+                                    it.sx,
+                                    it.sy,
+                                    r,
+                                    spec.color,
+                                    spec.night,
+                                    spec.rim,
+                                    spec_strength,
+                                    false,
+                                    focused,
+                                    basis,
+                                    mut c,
+                                )
+                            }
+                            if spec.has_rings {
+                                v.canvas_static("saturn_ring_front_0", ui.Size { w: vw, h: vh }) { mut c =>
+                                    paint_saturn_rings_canvas(it.pos, it.depth, it.scale, true, 0, 12, basis, vw, vh, mut c)
+                                }
+                                v.canvas_static("saturn_ring_front_1", ui.Size { w: vw, h: vh }) { mut c =>
+                                    paint_saturn_rings_canvas(it.pos, it.depth, it.scale, true, 12, 24, basis, vw, vh, mut c)
+                                }
+                            }
+                        }
+                    }
+                    .Moon { idx } => {
+                        let moon = s.moons[idx]
+                        let r = std.f32.clamp((moon.radius_vis * it.scale).to_f32(), 1.5, 22.0)
+                        let m_night = rgb(
+                            (moon.color.r.to_u64() / 4).to_u8(),
+                            (moon.color.g.to_u64() / 4).to_u8(),
+                            (moon.color.b.to_u64() / 4).to_u8(),
+                        )
+                        v.canvas_static("moon_${idx}", ui.Size { w: vw, h: vh }) { mut c =>
+                            paint_moon_sphere_canvas(
+                                it.pos,
+                                it.sx,
+                                it.sy,
+                                r,
+                                moon.color,
+                                m_night,
+                                basis,
+                                mut c,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Layer 5: Planet labels and HUD text on top.
+            v.col("labels_layer", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh } }) { mut v =>
+                paint_labels_layer(s, basis, vw, vh, mut v)
+            }
+        }
+        let is_dragging = s.dragging
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Send(.DragStart { x: e.x, y: e.y })
+                .Move => {
+                    if is_dragging {
+                        .Send(.DragMove { x: e.x, y: e.y })
+                    } else {
+                        .Pass
+                    }
+                }
+                .Up { .. } => {
+                    if is_dragging { .Send(.DragEnd) } else { .Pass }
+                }
+                .Cancel => {
+                    if is_dragging { .Send(.DragEnd) } else { .Pass }
+                }
+                .Leave => {
+                    if is_dragging { .Send(.DragEnd) } else { .Pass }
+                }
+                .Wheel { dy, .. } => .Send(.ZoomWheel { dy })
+                _ => .Pass
+            }
+        }
+
+        draw_sidebar(s, vh, mut v)
+    }
+}
+
+pub fn shell(s: SimState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window(ui.app.MAIN, "Solar System 3D", 1280.0, 820.0)
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+    if !s.paused {
+        sh.every("sim_tick", std.time.millis(16), .Tick)
+    }
+}
+
+pub fn update(mut s: SimState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Tick => s.step(1.0 / 60.0)
+        .TogglePause => s.paused = !s.paused
+        .ResetCamera => s.reset_camera()
+        .SetSpeed { rate } => s.days_per_sec = rate.to_f64()
+        .SetFocus { idx } => s.set_focus(idx)
+        .ToggleOrbits => s.show_orbits = !s.show_orbits
+        .ToggleLabels => s.show_labels = !s.show_labels
+        .ToggleMoons => s.show_moons = !s.show_moons
+        .ToggleBelt => s.show_belt = !s.show_belt
+        .DragStart { x, y } => {
+            s.dragging = true
+            s.last_x = x
+            s.last_y = y
+        }
+        .DragMove { x, y } => {
+            if s.dragging {
+                let dx = x - s.last_x
+                let dy = y - s.last_y
+                s.last_x = x
+                s.last_y = y
+                s.orbit_by(dx, dy)
+            }
+        }
+        .DragEnd => s.dragging = false
+        .ZoomWheel { dy } => {
+            let clamped = std.f32.clamp(dy, -120.0, 120.0).to_f64()
+            let factor = std.f64.exp(-clamped * 0.004)
+            s.zoom_by(factor)
+        }
+        .OrbitStep { dx, dy } => s.orbit_by(dx, dy)
+        .ZoomStep { zoom_in } => s.zoom_by(if zoom_in { 0.85 } else { 1.18 })
+        .Quit => cmds.quit()
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let s = SimState.new()
+        while r.next(mut s, shell, draw, update) {}
+        0u8
+    }
+}
