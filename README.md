@@ -2,6 +2,17 @@
 
 An interactive 3D Solar System simulation written in [Blood](https://github.com/anomalyco/blood) using Blood's native GPU UI toolkit (`ui` and `ui.app`).
 
+## Downloads
+
+Prebuilt binaries are published on the [Releases page](https://github.com/aa3025/blood-solar-sim/releases/latest):
+
+| Platform | Download | Notes |
+| --- | --- | --- |
+| **macOS (Apple Silicon, 15+)** | [`solar_system-macos-arm64.tar.gz`](https://github.com/aa3025/blood-solar-sim/releases/latest/download/solar_system-macos-arm64.tar.gz) | Extract & run `./solar_system` (if quarantined: `xattr -d com.apple.quarantine ./solar_system`) |
+| **Linux (x86-64)** | [`solar_system-linux-x64.tar.gz`](https://github.com/aa3025/blood-solar-sim/releases/latest/download/solar_system-linux-x64.tar.gz) | Includes `libwgpu_native.so`; extract & run `./solar_system` (requires Vulkan + Wayland/X11) |
+| **Windows (x86-64)** | [`solar_system-windows-x64.zip`](https://github.com/aa3025/blood-solar-sim/releases/latest/download/solar_system-windows-x64.zip) | Standalone D3D12/Win32 `solar_system.exe` (no extra DLLs) |
+| **Checksums** | [`SHA256SUMS.txt`](https://github.com/aa3025/blood-solar-sim/releases/latest/download/SHA256SUMS.txt) | SHA-256 verification |
+
 ## Features
 
 - **3D Keplerian orbital mechanics (`sim.blood`):** Exact Newton–Raphson Kepler equation solver with real semi-major axes, eccentricities, orbital inclinations, ascending nodes, arguments of periapsis, sidereal periods, and live vis-viva orbital speeds (km/s) for the Sun and all 8 planets (Mercury through Neptune).

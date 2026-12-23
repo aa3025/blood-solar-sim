@@ -188,3 +188,63 @@ jobs:
         with:
           name: solar_system-windows-x64
           path: dist/solar_system-windows-x64.exe
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-macos-arm64, build-linux-x64, build-windows-x64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS arm64 artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: solar_system-macos-arm64
+          path: artifacts/macos
+
+      - name: Download Linux x86-64 artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: solar_system-linux-x64
+          path: artifacts/linux
+
+      - name: Download Windows x86-64 artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: solar_system-windows-x64
+          path: artifacts/windows
+
+      - name: Package release archives and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p staging/macos staging/linux staging/windows release
+
+          cp artifacts/macos/solar_system-macos-arm64 staging/macos/solar_system
+          chmod +x staging/macos/solar_system
+          tar -czf release/solar_system-macos-arm64.tar.gz -C staging/macos solar_system
+
+          cp artifacts/linux/solar_system-linux-x64 staging/linux/solar_system
+          cp artifacts/linux/libwgpu_native.so staging/linux/libwgpu_native.so
+          chmod +x staging/linux/solar_system
+          tar -czf release/solar_system-linux-x64.tar.gz -C staging/linux solar_system libwgpu_native.so
+
+          cp artifacts/windows/solar_system-windows-x64.exe staging/windows/solar_system.exe
+          (cd staging/windows && zip -q ../../release/solar_system-windows-x64.zip solar_system.exe)
+
+          (cd release && sha256sum solar_system-* > SHA256SUMS.txt)
+          ls -lh release/
+          cat release/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* --title "Solar System 3D $TAG" --generate-notes
+          fi
